@@ -1,0 +1,110 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sabay — watch together</title>
+<style>
+:root{--bg:#161025;--card:#231a3a;--ink:#f4f0ff;--mut:#ada1c9;--acc:#ffc857}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header,main{max-width:1200px;margin:auto;padding:14px}h1{margin:0;font-size:1.6rem;color:var(--acc)}h2{margin:0;font-size:1.1rem}
+.home{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.card{background:var(--card);border-radius:16px;padding:18px;display:grid;gap:10px;align-content:start}
+input,button,.btn{font:inherit;border-radius:10px;border:1px solid #4a3d6e;padding:11px 14px;min-width:0}
+input{background:var(--bg);color:var(--ink);width:100%}
+button,.btn{background:var(--acc);border-color:var(--acc);color:#231603;font-weight:600;cursor:pointer;text-align:center}
+.alt{background:transparent;color:var(--ink);border-color:#4a3d6e}
+.room{display:grid;gap:14px;grid-template-columns:minmax(0,1fr) 320px}
+@media(max-width:860px){.room{grid-template-columns:1fr}}
+.stage{display:grid;gap:10px;align-content:start}video{width:100%;aspect-ratio:16/9;max-height:75dvh;background:#000;border-radius:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input{flex:1;width:auto}
+#log{height:320px;overflow-y:auto;overflow-wrap:anywhere;margin:0;padding:0;list-style:none}
+#status{color:var(--mut);margin:0;min-height:1.5em}b{color:var(--acc)}progress{width:100%}
+</style></head><body>
+<header><h1>Sabay</h1></header>
+<main>
+<div class="home" id="home">
+<form class="card" id="joinForm"><h2>Join a room</h2><input id="code" placeholder="Room code" maxlength="6" autocapitalize="characters" required><input id="name" placeholder="Your name" maxlength="24"><button>Join</button></form>
+<form class="card" id="hostForm"><h2>Host a room</h2><input id="pass" type="password" placeholder="Host password" required><button class="alt">Create room</button></form>
+</div>
+<div class="room" id="room" hidden>
+<section class="stage">
+<video id="v" playsinline preload="auto"></video>
+<button id="start">Start watching</button>
+<div class="row"><span>Room <b id="rc"></b></span><span id="count"></span><button class="alt" id="copy">Copy invite link</button><button class="alt" id="full">Full screen</button><button class="alt" id="leave">Leave</button></div>
+<div class="card" id="tools" hidden>
+<label class="btn">Upload video (MP4)<input id="file" type="file" accept="video/mp4,video/webm" hidden></label>
+<progress id="bar" max="100" value="0" hidden></progress>
+<form class="row" id="linkForm"><input id="link" type="url" placeholder="Or paste a direct .mp4 link"><button class="alt">Use link</button></form>
+<button class="alt" id="end">End room and delete video</button></div>
+<p id="status" role="status"></p>
+</section>
+<aside class="card"><h2>Chat</h2><ul id="log"></ul><form class="row" id="chat"><input id="msg" maxlength="200" placeholder="Message" aria-label="Message"><button>Send</button></form></aside>
+</div>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id),v=$('v'),say=t=>$('status').textContent=t;
+const id=Math.random().toString(36).slice(2,12);
+let me=null,joined=false,src='',last=null,seenChat='',armed=false;
+async function api(action,data={}){
+  const r=await fetch('/api/room',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...me,...data})});
+  const j=await r.json().catch(()=>({error:'Server error'}));
+  if(!r.ok)throw Object.assign(new Error(j.error),{status:r.status});return j;
+}
+const run=p=>p.catch(e=>{say(e.message);alert(e.message)});
+function enter(m){
+  me=m;const host=!!m.key;
+  sessionStorage.room=JSON.stringify(m);
+  $('home').hidden=true;$('room').hidden=false;$('rc').textContent=m.code;
+  $('tools').hidden=!host;v.controls=host;joined=host;$('start').hidden=host;
+  say(host?'Upload a video, then invite your viewers.':'Waiting for the host.');poll();
+}
+function follow(){
+  if(me.key||!joined||!last||!v.duration)return;
+  const t=Math.min(last.t,v.duration);
+  if(Math.abs(v.currentTime-t)>1.8)v.currentTime=t;
+  if(last.playing&&t<v.duration){if(v.paused)v.play().catch(()=>{joined=false;$('start').hidden=false})}else v.pause();
+}
+async function poll(){
+  if(!me)return;
+  try{
+    const s=await api('poll',{id});last=s;
+    $('count').textContent=s.count+' online';
+    if(s.url!==src){src=s.url;armed=false;if(src){v.src=src}else v.removeAttribute('src')}
+    if(me.key){if(armed)tell()}
+    else{follow();say(!s.url?'Waiting for the host to add a video.':s.playing?'Playing with the host.':'The host paused.')}
+    const c=JSON.stringify(s.chat);
+    if(c!==seenChat){seenChat=c;$('log').replaceChildren(...s.chat.map(m=>{const li=document.createElement('li'),b=document.createElement('b');b.textContent=m.name+(m.host?' (host)':'')+': ';li.append(b,m.text);return li}));$('log').scrollTop=1e9}
+  }catch(e){if(e.status===404){exit();alert(e.message);return}say('Connection problem. Trying again.')}
+  setTimeout(poll,3000);
+}
+function exit(){me=null;delete sessionStorage.room;location.href=location.pathname}
+function tell(){if(me?.key&&v.duration)api('sync',{playing:!v.paused,t:v.currentTime}).catch(e=>say(e.message))}
+v.onloadedmetadata=()=>{
+  if(!me.key)return follow();
+  if(last)v.currentTime=Math.min(last.t,v.duration);armed=true;
+};
+v.onplay=v.onpause=v.onseeked=()=>{if(armed)tell()};
+v.onerror=()=>{if(src)say('This video can’t play. Use an MP4 (H.264) file or a direct link.')};
+$('joinForm').onsubmit=e=>{e.preventDefault();const m={code:$('code').value.trim().toUpperCase(),name:$('name').value};
+  me=m;api('poll',{id}).then(()=>enter(m),x=>{me=null;alert(x.message)})};
+$('hostForm').onsubmit=e=>{e.preventDefault();run(api('create',{password:$('pass').value}).then(r=>enter({...r,name:'Host'})))};
+$('start').onclick=()=>{joined=true;$('start').hidden=true;v.play().catch(()=>{}).then(follow)};
+$('full').onclick=()=>(v.requestFullscreen||v.webkitEnterFullscreen||(()=>{})).call(v);
+$('copy').onclick=()=>{const u=location.origin+'/?room='+me.code;navigator.clipboard.writeText(u).then(()=>say('Invite link copied.'),()=>say(u))};
+$('leave').onclick=exit;
+$('chat').onsubmit=e=>{e.preventDefault();const text=$('msg').value.trim();if(!text)return;$('msg').value='';run(api('say',{text}))};
+$('linkForm').onsubmit=e=>{e.preventDefault();run(api('video',{url:$('link').value}))};
+$('end').onclick=()=>{if($('end').dataset.sure)run(api('end').then(exit));else{$('end').dataset.sure=1;$('end').textContent='Tap again to end the room'}};
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  $('bar').hidden=false;say('Uploading. Keep this page open.');
+  try{
+    const {upload}=await import('https://esm.sh/@vercel/blob@2/client');
+    const blob=await upload(f.name,f,{access:'public',handleUploadUrl:'/api/upload',multipart:true,
+      clientPayload:JSON.stringify({code:me.code,key:me.key}),onUploadProgress:p=>$('bar').value=p.percentage});
+    await api('video',{url:blob.url});say('Uploaded. Press play when everyone is here.');
+  }catch(x){say('Upload failed: '+x.message)}
+  $('bar').hidden=true;e.target.value='';
+};
+$('code').value=new URLSearchParams(location.search).get('room')||'';
+if(sessionStorage.room)enter(JSON.parse(sessionStorage.room));
+</script></body></html>
